@@ -107,8 +107,12 @@ def open_meter_page(page):
 def main():
     sh = sheets.open_sheet()
     ws = sheets.tab(sh, "Lecturas")
-    known = sheets.dates_in_column_a(ws)
+    known = set(sheets.dates_in_column_a(ws))
     last = max(known) if known else dt.datetime(2000, 1, 1)
+    # Se aceptan lecturas que falten de los últimos días (huecos que e-distribución
+    # rellena tarde, o la hora repetida del cambio de hora de octubre), pero no
+    # anteriores al inicio de la hoja: no se rellena historia antigua por sorpresa.
+    since = max(min(known), last - dt.timedelta(days=7)) if known else last
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -137,12 +141,15 @@ def main():
     rows, seen = [], set()
     for fecha, kwh, kw, icp in raw:
         t = dt.datetime.strptime(fecha, "%d/%m/%Y %H:%M:%S")
-        if t > last and t not in seen:
+        if t > since and t not in known and t not in seen:
             seen.add(t)
             rows.append((t, float(kwh), float(kw), icp))
     rows.sort()
     sheets.append(ws, [[sheets.sheet_date(t), kwh, kw, icp] for t, kwh, kw, icp in rows])
-    print(f"{len(rows)} lecturas nuevas añadidas")
+    late = sum(1 for r in rows if r[0] < last)
+    if late:  # se han rellenado huecos: se reordena para que la hoja siga en orden
+        sheets.sort_by_date(ws, "D")
+    print(f"{len(rows)} lecturas nuevas añadidas ({late} rellenan huecos)")
 
 
 if __name__ == "__main__":

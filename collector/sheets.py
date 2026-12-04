@@ -75,8 +75,27 @@ def dates_in_column_a(ws):
     out = []
     for row in values:
         if row and isinstance(row[0], (int, float)):
-            out.append(EPOCH + dt.timedelta(days=row[0]))
+            out.append(from_serial(row[0]))
     return out
+
+
+def from_serial(serial):
+    """Número de fecha de Sheets → datetime, redondeado al segundo (el número
+    guardado tiene decimales que no dan el segundo exacto)."""
+    return EPOCH + dt.timedelta(seconds=round(serial * 86400))
+
+
+def same(a, b):
+    """Compara dos valores de celda: 47, 47.0 y "47" cuentan como iguales;
+    None y "" también."""
+    def norm(x):
+        if x is None or x == "":
+            return ""
+        try:
+            return f"{float(x):g}"
+        except (TypeError, ValueError):
+            return str(x)
+    return norm(a) == norm(b)
 
 
 def sheet_date(d):
@@ -96,5 +115,14 @@ def append(ws, rows):
     m = re.search(r"!A(\d+):[A-Z]+(\d+)$", res.get("updates", {}).get("updatedRange", ""))
     date_fmt = TABS.get(ws.title, (None, "dd/mm/yyyy hh:mm"))[1]
     if m:
-        ws.format(f"A{m.group(1)}:A{m.group(2)}",
+        # Toda la columna hasta la última fila: así también se arreglan filas
+        # antiguas que se quedaron sin formato.
+        ws.format(f"A2:A{m.group(2)}",
                   {"numberFormat": {"type": "DATE_TIME", "pattern": date_fmt}})
+
+
+def sort_by_date(ws, last_col):
+    """Ordena las filas de datos por la columna A (fecha y hora)."""
+    n = len(ws.col_values(1))
+    if n > 2:
+        ws.sort((1, "asc"), range=f"A2:{last_col}{n}")

@@ -144,13 +144,25 @@ def ajustes(ar, sh, now, v):
     ws = sheets.tab(sh, "Ajustes Nimbus")
     rows = ws.get("A2:O", value_render_option="UNFORMATTED_VALUE",
                   date_time_render_option="SERIAL_NUMBER")
-    last = rows[-1] if rows else None
-    last_settings = [str(x) for x in (last[2:12] if last else [])]
-    last_day = (sheets.EPOCH + dt.timedelta(days=last[0])).date() if last else None
-    if [str(x) for x in settings] != last_settings or last_day != now.date():
+    quiet = yn(v.get("IsQuite"))
+    # Lo que cuenta como «ajustes»: columnas C–L y el modo silencioso (O).
+    # Exterior (B) y temperaturas de zona (M, N) se guardan pero no cuentan:
+    # ya están en «Registro Nimbus» cada 10 min.
+    current = settings + [quiet]
+    last = [r for r in rows if r and isinstance(r[0], (int, float))]
+    last = last[-1] if last else None
+    if last:
+        last = list(last) + [""] * (15 - len(last))  # Sheets corta las celdas vacías del final
+        previous = last[2:12] + [last[14]]
+        last_day = sheets.from_serial(last[0]).date()
+    else:
+        previous, last_day = [], None
+    changed = len(previous) != len(current) or not all(
+        sheets.same(a, b) for a, b in zip(current, previous))
+    if changed or last_day != now.date():
         sheets.append(ws, [[sheets.sheet_date(now), v.get("OutsideTemp"), *settings,
                             v.get("ZoneMeasuredTemp_1"), v.get("ZoneMeasuredTemp_2"),
-                            yn(v.get("IsQuite"))]])
+                            quiet]])
         print("Ajustes: nueva foto añadida", flush=True)
     else:
         print("Ajustes: sin cambios", flush=True)
@@ -158,28 +170,36 @@ def ajustes(ar, sh, now, v):
 
 def diario(ar, sh, now):
     """3. kWh diarios en «Nimbus» (solo días completos: hasta ayer)."""
+    # Cerca de medianoche Ariston puede no haber pasado aún al día nuevo y los
+    # valores quedarían asignados al día de al lado: esos minutos no se toca nada.
+    minutes = now.hour * 60 + now.minute
+    if minutes >= 23 * 60 + 50 or minutes < 20:
+        print("Nimbus diario: cerca de medianoche, se deja para la próxima", flush=True)
+        return
     ws = sheets.tab(sh, "Nimbus")
-    existing = ws.get("A2:C", value_render_option="UNFORMATTED_VALUE",
-                      date_time_render_option="SERIAL_NUMBER")
-    by_date = {}
+    # Con la pestaña vacía gspread devuelve [[]]: se cuentan solo filas con datos.
+    existing = [r for r in ws.get("A2:D", value_render_option="UNFORMATTED_VALUE",
+                                  date_time_render_option="SERIAL_NUMBER") if r]
+    total = lambda ch, dhw: round((ch or 0) + (dhw or 0), 3)
+    cell = lambda r, i: r[i] if len(r) > i else None
+    by_date, updates = {}, []
     for i, r in enumerate(existing):
-        if r and isinstance(r[0], (int, float)):
-            by_date[(sheets.EPOCH + dt.timedelta(days=r[0])).date()] = (i + 2, r)
-    new_rows, updates = [], []
-    next_row = len(existing) + 2
-    for day, ch, dhw in ar.daily_kwh():
-        if day >= now.date():
-            continue
-        if day in by_date:
-            row, r = by_date[day]
-            old = (r[1] if len(r) > 1 else None, r[2] if len(r) > 2 else None)
-            if old != (ch, dhw):
-                updates.append({"range": f"B{row}:C{row}", "values": [[ch, dhw]]})
-        else:
-            new_rows.append([sheets.sheet_date(day), ch, dhw, f"=B{next_row}+C{next_row}"])
-            next_row += 1
+        if isinstance(r[0], (int, float)):
+            by_date[sheets.from_serial(r[0]).date()] = (i + 2, r)
+    from_api = {day: (ch, dhw) for day, ch, dhw in ar.daily_kwh() if day < now.date()}
+    new_rows = []
+    for day, (ch, dhw) in sorted(from_api.items()):
+        if day not in by_date:
+            new_rows.append([sheets.sheet_date(day), ch, dhw, total(ch, dhw)])
+    for day, (row, r) in by_date.items():
+        # Días que Ariston aún devuelve: se corrigen si cambian. Días más antiguos:
+        # se deja lo que hay, pero el total (D) se recalcula si no cuadra.
+        ch, dhw = from_api.get(day, (cell(r, 1), cell(r, 2)))
+        if not (sheets.same(cell(r, 1), ch) and sheets.same(cell(r, 2), dhw)
+                and sheets.same(cell(r, 3), total(ch, dhw))):
+            updates.append({"range": f"B{row}:D{row}", "values": [[ch, dhw, total(ch, dhw)]]})
     if updates:
-        ws.batch_update(updates, value_input_option="USER_ENTERED")
+        ws.batch_update(updates, value_input_option="RAW")
     sheets.append(ws, new_rows)
     print(f"Nimbus diario: {len(new_rows)} días nuevos, {len(updates)} corregidos", flush=True)
 
