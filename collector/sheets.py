@@ -7,6 +7,7 @@ Variables de entorno:
 import datetime as dt
 import json
 import os
+import re
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -86,7 +87,14 @@ def sheet_date(d):
 
 
 def append(ws, rows):
-    """Añade filas al final (USER_ENTERED: las fechas en texto se convierten)."""
-    if rows:
-        ws.append_rows(rows, value_input_option="USER_ENTERED",
-                       insert_data_option="INSERT_ROWS", table_range="A1")
+    """Añade filas al final (USER_ENTERED: las fechas en texto se convierten) y da
+    formato de fecha a la columna A de esas filas, para que no se vea el número."""
+    if not rows:
+        return
+    res = ws.append_rows(rows, value_input_option="USER_ENTERED", table_range="A1")
+    # updatedRange es p. ej. "'Registro Nimbus'!A5:L7"
+    m = re.search(r"!A(\d+):[A-Z]+(\d+)$", res.get("updates", {}).get("updatedRange", ""))
+    date_fmt = TABS.get(ws.title, (None, "dd/mm/yyyy hh:mm"))[1]
+    if m:
+        ws.format(f"A{m.group(1)}:A{m.group(2)}",
+                  {"numberFormat": {"type": "DATE_TIME", "pattern": date_fmt}})
