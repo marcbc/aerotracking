@@ -1,0 +1,183 @@
+"""Lectura de la bomba de calor Ariston Nimbus (Ariston NET) — SOLO LECTURA.
+
+Cada ejecución:
+  1. añade una fila a «Registro Nimbus» (ida, depósito, zonas…);
+  2. añade una fila a «Ajustes Nimbus» si los ajustes han cambiado o si aún no hay
+     ninguna de hoy;
+  3. actualiza «Nimbus» con los kWh diarios (calefacción / ACS) de los días completos.
+
+Variables de entorno: ARISTON_USER, ARISTON_PASSWORD, ARISTON_GATEWAY (opcional: si no
+se indica, se usa la primera instalación de la cuenta), más las de sheets.py.
+Nunca escribe nada en la Nimbus. El log no muestra datos de la instalación ni lecturas.
+"""
+import datetime as dt
+import os
+import sys
+from zoneinfo import ZoneInfo
+
+import requests
+
+import sheets
+
+API = "https://www.ariston-net.remotethermo.com/api/v2/"
+TZ = ZoneInfo("Europe/Madrid")
+
+
+def check(r):
+    """Como raise_for_status, pero sin la URL (lleva el id de la instalación)."""
+    if r.status_code >= 400:
+        raise RuntimeError(f"Ariston NET respondió {r.status_code}")
+
+SAMPLE_ITEMS = ["ChFlowTemp", "ChFlowSetpointTemp", "IsHeatingPumpOn", "OutsideTemp",
+                "DhwStorageTemperature"]
+ZONE_SAMPLE_ITEMS = ["ZoneHeatRequest", "ZoneMeasuredTemp", "ZoneDesiredTemp"]
+SETTINGS_ITEMS = ["DhwMode", "DhwTimeProgComfortTemp", "DhwTimeProgEconomyTemp", "IsQuite"]
+ZONE_SETTINGS_ITEMS = ["ZoneComfortTemp", "ZoneEconomyTemp"]
+
+
+class Ariston:
+    def __init__(self, user, password):
+        self.s = requests.Session()
+        self.s.headers["User-Agent"] = "RestSharp/106.11.7.0"
+        r = self.s.post(API + "accounts/login", timeout=30, json={
+            "usr": user, "pwd": password, "imp": False, "notTrack": True,
+            "appInfo": {"os": 2, "appVer": "5.6.7772.40151", "appId": "com.remotethermo.aristonnet"},
+        })
+        if r.status_code == 404:  # Ariston responde 404 vacío si usuario/contraseña no valen
+            raise RuntimeError("Ariston NET rechaza el usuario o la contraseña")
+        check(r)
+        token = r.json()["token"]
+        sheets.mask(token)
+        self.s.headers["ar.authToken"] = token
+        # Instalación: la de ARISTON_GATEWAY o, si no se indica, la primera de la cuenta.
+        self.gw = os.environ.get("ARISTON_GATEWAY") or self.get("remote/plants")[0]["gw"]
+        sheets.mask(self.gw)
+        self.features = self.get(f"remote/plants/{self.gw}/features")
+
+    def get(self, path):
+        r = self.s.get(API + path, timeout=30)
+        check(r)
+        return r.json()
+
+    def items(self, plant_items, zone_items):
+        body = {
+            "useCache": False,
+            "items": [{"id": i, "zn": 0} for i in plant_items]
+                     + [{"id": i, "zn": z} for z in (1, 2) for i in zone_items],
+            "features": self.features,
+        }
+        r = self.s.post(API + f"remote/dataItems/{self.gw}/get?umsys=si", json=body, timeout=30)
+        check(r)
+        out = {}
+        for it in r.json()["items"]:
+            key = it["id"] + (f"_{it['zone']}" if it.get("zone") else "")
+            val = it["value"]
+            if it.get("optTexts") and it.get("options") and val in it["options"]:
+                out[key + "_txt"] = it["optTexts"][it["options"].index(val)]
+            out[key] = val
+        return out
+
+    def comfort_slots(self, prog):
+        """Franjas de confort «hh:mm–hh:mm» de un programa horario (ChZn1, ChZn2, Dhw)."""
+        plans = self.get(f"remote/timeProgs/{self.gw}/{prog}?umsys=si")[prog]["plans"]
+        names = "DLMXJVS"  # 0=domingo … 6=sábado
+        hm = lambda m: f"{m // 60:02d}:{m % 60:02d}"
+        parts = []
+        for pl in plans:
+            sl = pl["slices"]
+            txt = ", ".join(f"{hm(x['from'])}–{hm(sl[i + 1]['from'] if i + 1 < len(sl) else 1440)}"
+                            for i, x in enumerate(sl) if x["temp"] == 1) or "—"
+            days = sorted(pl["days"], key=lambda d: (d + 6) % 7)
+            parts.append((days, txt))
+        if len(parts) == 1:
+            return parts[0][1]
+        return "; ".join("".join(names[d] for d in days) + ": " + txt for days, txt in parts)
+
+    def daily_kwh(self):
+        """[(fecha, kWh calefacción, kWh ACS)] de los últimos 31 días; el último es hoy."""
+        seq = self.get(f"remote/reports/{self.gw}/consSequencesApi8?usages=Ch%2CDhw&hasSlp=false")
+        ch = next(x["v"] for x in seq if x["k"] == 1 and x["p"] == 3)
+        dhw = next(x["v"] for x in seq if x["k"] == 2 and x["p"] == 3)
+        today = dt.datetime.now(TZ).date()
+        n = len(ch)
+        return [(today - dt.timedelta(days=n - 1 - i), round(ch[i], 3), round(dhw[i], 3))
+                for i in range(n)]
+
+
+def yn(v):
+    return "Sí" if v == 1 else "No"
+
+
+def main():
+    now = dt.datetime.now(TZ).replace(microsecond=0, tzinfo=None)
+    ar = Ariston(os.environ["ARISTON_USER"], os.environ["ARISTON_PASSWORD"])
+    sh = sheets.open_sheet()
+
+    # 1. Registro cada pocos minutos
+    v = ar.items(SAMPLE_ITEMS, ZONE_SAMPLE_ITEMS)
+    sheets.append(sheets.tab(sh, "Registro Nimbus"), [[
+        sheets.sheet_date(now), v.get("ChFlowTemp"), v.get("ChFlowSetpointTemp"),
+        yn(v.get("IsHeatingPumpOn")), v.get("OutsideTemp"), v.get("DhwStorageTemperature"),
+        yn(v.get("ZoneHeatRequest_1")), yn(v.get("ZoneHeatRequest_2")),
+        v.get("ZoneMeasuredTemp_1"), v.get("ZoneMeasuredTemp_2"),
+        v.get("ZoneDesiredTemp_1"), v.get("ZoneDesiredTemp_2"),
+    ]])
+    print("Registro: 1 fila añadida")
+
+    # 2. Foto de ajustes si cambian o si no hay ninguna de hoy
+    s = ar.items(SETTINGS_ITEMS, ZONE_SETTINGS_ITEMS)
+    settings = [s.get("DhwMode_txt", s.get("DhwMode")), s.get("DhwTimeProgComfortTemp"),
+                s.get("DhwTimeProgEconomyTemp"), ar.comfort_slots("Dhw"),
+                s.get("ZoneComfortTemp_1"), s.get("ZoneEconomyTemp_1"), ar.comfort_slots("ChZn1"),
+                s.get("ZoneComfortTemp_2"), s.get("ZoneEconomyTemp_2"), ar.comfort_slots("ChZn2")]
+    ws = sheets.tab(sh, "Ajustes Nimbus")
+    rows = ws.get("A2:O", value_render_option="UNFORMATTED_VALUE",
+                  date_time_render_option="SERIAL_NUMBER")
+    last = rows[-1] if rows else None
+    last_settings = [str(x) for x in (last[2:12] if last else [])]
+    last_day = (sheets.EPOCH + dt.timedelta(days=last[0])).date() if last else None
+    if [str(x) for x in settings] != last_settings or last_day != now.date():
+        sheets.append(ws, [[sheets.sheet_date(now), v.get("OutsideTemp"), *settings,
+                            v.get("ZoneMeasuredTemp_1"), v.get("ZoneMeasuredTemp_2"),
+                            yn(s.get("IsQuite"))]])
+        print("Ajustes: nueva foto añadida")
+
+    # 3. kWh diarios (solo días completos: hasta ayer)
+    ws = sheets.tab(sh, "Nimbus")
+    existing = ws.get("A2:C", value_render_option="UNFORMATTED_VALUE",
+                      date_time_render_option="SERIAL_NUMBER")
+    by_date = {}
+    for i, r in enumerate(existing):
+        if r and isinstance(r[0], (int, float)):
+            by_date[(sheets.EPOCH + dt.timedelta(days=r[0])).date()] = (i + 2, r)
+    new_rows, updates = [], []
+    next_row = len(existing) + 2
+    for day, ch, dhw in ar.daily_kwh():
+        if day >= now.date():
+            continue
+        if day in by_date:
+            row, r = by_date[day]
+            old = (r[1] if len(r) > 1 else None, r[2] if len(r) > 2 else None)
+            if old != (ch, dhw):
+                updates.append({"range": f"B{row}:C{row}", "values": [[ch, dhw]]})
+        else:
+            new_rows.append([sheets.sheet_date(day), ch, dhw, f"=B{next_row}+C{next_row}"])
+            next_row += 1
+    if updates:
+        ws.batch_update(updates, value_input_option="USER_ENTERED")
+    sheets.append(ws, new_rows)
+    print(f"Nimbus diario: {len(new_rows)} días nuevos, {len(updates)} corregidos")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as e:
+        print("Error:", e, file=sys.stderr)
+        sys.exit(1)
+    except requests.RequestException as e:
+        print("Error de conexión con Ariston NET:", type(e).__name__, file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:  # sin detalles: el mensaje podría incluir datos privados
+        print("Error inesperado:", type(e).__name__, file=sys.stderr)
+        sys.exit(1)
