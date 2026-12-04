@@ -1,0 +1,38 @@
+name: Contador (e-distribución)
+
+on:
+  schedule:
+    - cron: "17 7,19 * * *"   # 08:17 y 20:17 en invierno (07:17/19:17 UTC)
+  workflow_dispatch: {}
+
+concurrency:
+  group: edistribucion
+  cancel-in-progress: false
+
+jobs:
+  leer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python collector/edistribucion.py
+        env:
+          EDIST_USER: ${{ secrets.EDIST_USER }}
+          EDIST_PASSWORD: ${{ secrets.EDIST_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          # Capturas de depuración solo en repos privados (muestran datos personales)
+          DEBUG_CAPTURES: ${{ github.event.repository.private && '1' || '0' }}
+      - name: Guardar capturas si ha fallado (solo repos privados)
+        if: failure() && github.event.repository.private
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-edistribucion
+          path: debug/
+          retention-days: 7

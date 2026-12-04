@@ -1,0 +1,28 @@
+name: Nimbus (Ariston NET)
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # cada 10 minutos (GitHub puede retrasarlo unos minutos)
+  workflow_dispatch: {}       # botón «Run workflow» para lanzarlo a mano
+
+concurrency:
+  group: nimbus
+  cancel-in-progress: false
+
+jobs:
+  leer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python collector/ariston.py
+        env:
+          ARISTON_USER: ${{ secrets.ARISTON_USER }}
+          ARISTON_PASSWORD: ${{ secrets.ARISTON_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
