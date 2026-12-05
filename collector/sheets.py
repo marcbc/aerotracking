@@ -24,7 +24,8 @@ TABS = {
     "Registro Nimbus": (
         ["Fecha y hora", "Ida (°C)", "Consigna ida (°C)", "Bomba circulación",
          "Exterior (°C)", "Depósito ACS (°C)", "Día pide calor", "Noche pide calor",
-         "Temp. día (°C)", "Temp. noche (°C)", "Consigna día (°C)", "Consigna noche (°C)"],
+         "Temp. día (°C)", "Temp. noche (°C)", "Consigna día (°C)", "Consigna noche (°C)",
+         "Modo instalación"],
         "dd/mm/yyyy hh:mm",
     ),
     "Nimbus": (
@@ -35,7 +36,8 @@ TABS = {
         ["Fecha y hora", "Exterior (°C)", "ACS modo", "ACS confort (°C)", "ACS reducida (°C)",
          "ACS franjas confort", "Día confort (°C)", "Día reducida (°C)", "Día franjas confort",
          "Noche confort (°C)", "Noche reducida (°C)", "Noche franjas confort",
-         "Temp. zona día (°C)", "Temp. zona noche (°C)", "Modo silencioso"],
+         "Temp. zona día (°C)", "Temp. zona noche (°C)", "Modo silencioso",
+         "Modo instalación"],
         "dd/mm/yyyy hh:mm",
     ),
 }
@@ -54,9 +56,10 @@ def open_sheet():
 
 
 def tab(sh, name):
-    """Devuelve la pestaña, creándola con cabecera y formato si no existe."""
+    """Devuelve la pestaña, creándola con cabecera y formato si no existe. Si existe
+    pero le faltan columnas nuevas, las añade al final (con su cabecera)."""
     try:
-        return sh.worksheet(name)
+        ws = sh.worksheet(name)
     except gspread.WorksheetNotFound:
         header, date_fmt = TABS[name]
         ws = sh.add_worksheet(title=name, rows=1000, cols=len(header))
@@ -65,6 +68,20 @@ def tab(sh, name):
         ws.format("1:1", {"textFormat": {"bold": True}})
         ws.format("A2:A", {"numberFormat": {"type": "DATE_TIME", "pattern": date_fmt}})
         return ws
+    add_missing_columns(ws, TABS[name][0])
+    return ws
+
+
+def add_missing_columns(ws, header):
+    """Columnas nuevas siempre al final: las filas antiguas no se mueven y se quedan
+    con la celda nueva vacía. La rejilla se amplía si hace falta (si no, Sheets
+    rechaza escribir más allá de la última columna)."""
+    if ws.col_count < len(header):
+        ws.add_cols(len(header) - ws.col_count)
+    current = ws.row_values(1)
+    if len(current) < len(header):
+        start = gspread.utils.rowcol_to_a1(1, len(current) + 1)
+        ws.update([header[len(current):]], start)
 
 
 def dates_in_column_a(ws):

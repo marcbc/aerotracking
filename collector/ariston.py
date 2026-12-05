@@ -32,8 +32,25 @@ def check(r, what="Ariston NET"):
 SAMPLE_ITEMS = ["ChFlowTemp", "ChFlowSetpointTemp", "IsHeatingPumpOn", "OutsideTemp",
                 "DhwStorageTemperature"]
 ZONE_SAMPLE_ITEMS = ["ZoneHeatRequest", "ZoneMeasuredTemp", "ZoneDesiredTemp"]
-SETTINGS_ITEMS = ["DhwMode", "DhwTimeProgComfortTemp", "DhwTimeProgEconomyTemp", "IsQuite"]
+SETTINGS_ITEMS = ["DhwMode", "DhwTimeProgComfortTemp", "DhwTimeProgEconomyTemp", "IsQuite",
+                  "PlantMode"]
 ZONE_SETTINGS_ITEMS = ["ZoneComfortTemp", "ZoneEconomyTemp"]
+
+
+# Modo general de la instalación («PlantMode» de Ariston NET). Se traduce el número
+# para no depender del idioma de la cuenta; si llega un valor desconocido se guarda
+# el texto que dé Ariston (o el número).
+PLANT_MODES = {0: "Solo ACS", 1: "Calefacción + ACS", 2: "Solo calefacción",
+               3: "Refrigeración + ACS", 4: "Solo refrigeración", 5: "Apagado",
+               6: "Vacaciones"}
+
+
+def plant_mode(v):
+    val = v.get("PlantMode")
+    try:
+        return PLANT_MODES[int(val)]
+    except (TypeError, ValueError, KeyError):
+        return v.get("PlantMode_txt", val)
 
 
 class Ariston:
@@ -130,7 +147,7 @@ def registro(sh, now, v):
         yn(v.get("IsHeatingPumpOn")), v.get("OutsideTemp"), v.get("DhwStorageTemperature"),
         yn(v.get("ZoneHeatRequest_1")), yn(v.get("ZoneHeatRequest_2")),
         v.get("ZoneMeasuredTemp_1"), v.get("ZoneMeasuredTemp_2"),
-        v.get("ZoneDesiredTemp_1"), v.get("ZoneDesiredTemp_2"),
+        v.get("ZoneDesiredTemp_1"), v.get("ZoneDesiredTemp_2"), plant_mode(v),
     ]])
     print("Registro: 1 fila añadida", flush=True)
 
@@ -142,18 +159,20 @@ def ajustes(ar, sh, now, v):
                 v.get("ZoneComfortTemp_1"), v.get("ZoneEconomyTemp_1"), ar.comfort_slots("ChZn1"),
                 v.get("ZoneComfortTemp_2"), v.get("ZoneEconomyTemp_2"), ar.comfort_slots("ChZn2")]
     ws = sheets.tab(sh, "Ajustes Nimbus")
-    rows = ws.get("A2:O", value_render_option="UNFORMATTED_VALUE",
+    rows = ws.get("A2:P", value_render_option="UNFORMATTED_VALUE",
                   date_time_render_option="SERIAL_NUMBER")
     quiet = yn(v.get("IsQuite"))
-    # Lo que cuenta como «ajustes»: columnas C–L y el modo silencioso (O).
+    mode = plant_mode(v)
+    # Lo que cuenta como «ajustes»: columnas C–L, el modo silencioso (O) y el modo
+    # de la instalación (P).
     # Exterior (B) y temperaturas de zona (M, N) se guardan pero no cuentan:
     # ya están en «Registro Nimbus» cada 10 min.
-    current = settings + [quiet]
+    current = settings + [quiet, mode]
     last = [r for r in rows if r and isinstance(r[0], (int, float))]
     last = last[-1] if last else None
     if last:
-        last = list(last) + [""] * (15 - len(last))  # Sheets corta las celdas vacías del final
-        previous = last[2:12] + [last[14]]
+        last = list(last) + [""] * (16 - len(last))  # Sheets corta las celdas vacías del final
+        previous = last[2:12] + [last[14], last[15]]
         last_day = sheets.from_serial(last[0]).date()
     else:
         previous, last_day = [], None
@@ -162,7 +181,7 @@ def ajustes(ar, sh, now, v):
     if changed or last_day != now.date():
         sheets.append(ws, [[sheets.sheet_date(now), v.get("OutsideTemp"), *settings,
                             v.get("ZoneMeasuredTemp_1"), v.get("ZoneMeasuredTemp_2"),
-                            quiet]])
+                            quiet, mode]])
         print("Ajustes: nueva foto añadida", flush=True)
     else:
         print("Ajustes: sin cambios", flush=True)
