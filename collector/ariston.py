@@ -197,8 +197,9 @@ def registro(sh, now, v):
     print("Registro: 1 fila añadida", flush=True)
 
 
-def ajustes(ar, sh, now, v):
-    """2. Foto en «Ajustes Nimbus» si los ajustes cambian o si no hay ninguna de hoy."""
+def ajustes(ar, sh, now, v, force=False):
+    """2. Foto en «Ajustes Nimbus» si los ajustes cambian o si no hay ninguna de hoy
+    (con force=True, siempre: lo usa configurar.py para la foto de antes y después)."""
     settings = [v.get("DhwMode_txt", v.get("DhwMode")), v.get("DhwTimeProgComfortTemp"),
                 v.get("DhwTimeProgEconomyTemp"), ar.comfort_slots("Dhw"),
                 v.get("ZoneComfortTemp_1"), v.get("ZoneEconomyTemp_1"), ar.comfort_slots("ChZn1"),
@@ -224,7 +225,7 @@ def ajustes(ar, sh, now, v):
         previous, last_day = [], None
     changed = len(previous) != len(current) or not all(
         sheets.same(a, b) for a, b in zip(current, previous))
-    if changed or last_day != now.date():
+    if force or changed or last_day != now.date():
         sheets.append(ws, [[sheets.sheet_date(now), v.get("OutsideTemp"), *settings,
                             v.get("ZoneMeasuredTemp_1"), v.get("ZoneMeasuredTemp_2"),
                             quiet, mode, *flow]])

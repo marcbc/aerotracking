@@ -1,0 +1,66 @@
+name: "Nimbus: cambiar ajuste"
+
+# Solo se lanza a mano (Actions → «Nimbus: cambiar ajuste» → Run workflow).
+# Sin marcar «aplicar» solo valida el valor y dice qué haría: no toca la Nimbus ni la hoja.
+
+on:
+  workflow_dispatch:
+    inputs:
+      accion:
+        description: "Qué cambiar («comprobar» solo lee rangos y opciones)"
+        type: choice
+        default: comprobar
+        options:
+          - comprobar
+          - consigna-confort-zona
+          - consigna-reducida-zona
+          - modo-instalacion
+          - acs-modo
+          - acs-confort
+          - acs-reducida
+          - termorregulacion-auto
+          - ida-zona
+      zona:
+        description: "Zona (solo para las acciones «-zona»)"
+        type: choice
+        default: ambas
+        options: [día, noche, ambas]
+      valor:
+        description: "Valor nuevo: °C (18–23 zonas, 40–60 ACS confort, 30–50 ACS reducida, 35–55 ida), sí/no, calefaccion+acs / solo-calefaccion / solo-acs, o el texto del modo de ACS"
+        type: string
+        default: ""
+      aplicar:
+        description: "Aplicar de verdad (si no, solo prueba)"
+        type: boolean
+        default: false
+
+# El mismo grupo que el recolector: nunca se pisan.
+concurrency:
+  group: nimbus
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  cambiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python collector/configurar.py
+        env:
+          # Las entradas van por variables de entorno, nunca pegadas en el comando.
+          ACCION: ${{ inputs.accion }}
+          ZONA: ${{ inputs.zona }}
+          VALOR: ${{ inputs.valor }}
+          APLICAR: ${{ inputs.aplicar }}
+          ARISTON_USER: ${{ secrets.ARISTON_USER }}
+          ARISTON_PASSWORD: ${{ secrets.ARISTON_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
