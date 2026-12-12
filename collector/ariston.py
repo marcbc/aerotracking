@@ -35,6 +35,11 @@ ZONE_SAMPLE_ITEMS = ["ZoneHeatRequest", "ZoneMeasuredTemp", "ZoneDesiredTemp"]
 SETTINGS_ITEMS = ["DhwMode", "DhwTimeProgComfortTemp", "DhwTimeProgEconomyTemp", "IsQuite",
                   "PlantMode"]
 ZONE_SETTINGS_ITEMS = ["ZoneComfortTemp", "ZoneEconomyTemp"]
+# Ida de calefacción: se leen aparte (ver Ariston.flow_settings) para que, si la unidad
+# no los admite, el resto de la lectura no falle.
+FLOW_ITEMS = ["AutomaticThermoregulation"]
+ZONE_FLOW_ITEMS = ["HeatingFlowTemp", "HeatingFlowOffset"]
+ZONE_NAMES = {1: "día", 2: "noche"}
 
 
 # Modo general de la instalación («PlantMode» de Ariston NET). Se traduce el número
@@ -106,7 +111,20 @@ class Ariston:
             if it.get("optTexts") and it.get("options") and val in it["options"]:
                 out[key + "_txt"] = it["optTexts"][it["options"].index(val)]
             out[key] = val
+            # Rango que admite la unidad (solo lectura: no se usa para escribir nada).
+            if any(it.get(k) is not None for k in ("min", "max", "step")):
+                out[key + "_range"] = (it.get("min"), it.get("max"), it.get("step"))
         return out
+
+    def flow_settings(self):
+        """Ida de calefacción por zona, offset y termorregulación automática, con sus
+        rangos. Solo lectura. Si Ariston rechaza la petición, devuelve {} y las
+        columnas quedan vacías."""
+        try:
+            return self.items(FLOW_ITEMS, ZONE_FLOW_ITEMS)
+        except Exception as e:
+            print("Ajustes de ida no disponibles:", describe(e), file=sys.stderr, flush=True)
+            return {}
 
     def comfort_slots(self, prog):
         """Franjas de confort «hh:mm–hh:mm» de un programa horario (ChZn1, ChZn2, Dhw)."""
@@ -140,6 +158,33 @@ def yn(v):
     return "Sí" if v == 1 else "No"
 
 
+def num(x):
+    """47.0 → 47; deja los decimales si los hay."""
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return x
+    return int(f) if f.is_integer() else f
+
+
+def flow_columns(f):
+    """Columnas Q–V de «Ajustes Nimbus»: termorregulación automática, ida y offset de
+    cada zona, y un texto con los rangos que admite la unidad."""
+    thermo = f.get("AutomaticThermoregulation")
+    thermo = "" if thermo is None else yn(num(thermo))
+    cols = [thermo]
+    for z in (1, 2):
+        cols += [num(f.get(f"HeatingFlowTemp_{z}", "")), num(f.get(f"HeatingFlowOffset_{z}", ""))]
+    ranges = []
+    for z in (1, 2):
+        for item, label in (("HeatingFlowTemp", "Ida"), ("HeatingFlowOffset", "Offset")):
+            r = f.get(f"{item}_{z}_range")
+            if r:
+                lo, hi, step = (num(x) if x is not None else "?" for x in r)
+                ranges.append(f"{label} {ZONE_NAMES[z]} {lo}–{hi} (paso {step})")
+    return cols + ["; ".join(ranges)]
+
+
 def registro(sh, now, v):
     """1. Una fila en «Registro Nimbus»."""
     sheets.append(sheets.tab(sh, "Registro Nimbus"), [[
@@ -159,20 +204,21 @@ def ajustes(ar, sh, now, v):
                 v.get("ZoneComfortTemp_1"), v.get("ZoneEconomyTemp_1"), ar.comfort_slots("ChZn1"),
                 v.get("ZoneComfortTemp_2"), v.get("ZoneEconomyTemp_2"), ar.comfort_slots("ChZn2")]
     ws = sheets.tab(sh, "Ajustes Nimbus")
-    rows = ws.get("A2:P", value_render_option="UNFORMATTED_VALUE",
+    rows = ws.get("A2:V", value_render_option="UNFORMATTED_VALUE",
                   date_time_render_option="SERIAL_NUMBER")
     quiet = yn(v.get("IsQuite"))
     mode = plant_mode(v)
-    # Lo que cuenta como «ajustes»: columnas C–L, el modo silencioso (O) y el modo
-    # de la instalación (P).
+    # Lo que cuenta como «ajustes»: columnas C–L, el modo silencioso (O), el modo
+    # de la instalación (P) y la ida de calefacción con sus rangos (Q–V).
     # Exterior (B) y temperaturas de zona (M, N) se guardan pero no cuentan:
     # ya están en «Registro Nimbus» cada 10 min.
-    current = settings + [quiet, mode]
+    flow = flow_columns(ar.flow_settings())
+    current = settings + [quiet, mode] + flow
     last = [r for r in rows if r and isinstance(r[0], (int, float))]
     last = last[-1] if last else None
     if last:
-        last = list(last) + [""] * (16 - len(last))  # Sheets corta las celdas vacías del final
-        previous = last[2:12] + [last[14], last[15]]
+        last = list(last) + [""] * (22 - len(last))  # Sheets corta las celdas vacías del final
+        previous = last[2:12] + [last[14], last[15]] + last[16:22]
         last_day = sheets.from_serial(last[0]).date()
     else:
         previous, last_day = [], None
@@ -181,7 +227,7 @@ def ajustes(ar, sh, now, v):
     if changed or last_day != now.date():
         sheets.append(ws, [[sheets.sheet_date(now), v.get("OutsideTemp"), *settings,
                             v.get("ZoneMeasuredTemp_1"), v.get("ZoneMeasuredTemp_2"),
-                            quiet, mode]])
+                            quiet, mode, *flow]])
         print("Ajustes: nueva foto añadida", flush=True)
     else:
         print("Ajustes: sin cambios", flush=True)

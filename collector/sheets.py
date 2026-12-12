@@ -37,7 +37,8 @@ TABS = {
          "ACS franjas confort", "Día confort (°C)", "Día reducida (°C)", "Día franjas confort",
          "Noche confort (°C)", "Noche reducida (°C)", "Noche franjas confort",
          "Temp. zona día (°C)", "Temp. zona noche (°C)", "Modo silencioso",
-         "Modo instalación"],
+         "Modo instalación", "Termorregulación automática", "Ida día (°C)",
+         "Offset ida día", "Ida noche (°C)", "Offset ida noche", "Rangos ida y offset"],
         "dd/mm/yyyy hh:mm",
     ),
 }
